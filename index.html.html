@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>英単語学習ツール（完全版・安定）</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; padding:20px; max-width:900px; margin:auto; }
+  h2 { margin-top:0; }
+  .controls { margin:10px 0; }
+  button { font-size:15px; padding:8px 10px; margin:4px; }
+  input[type="text"] { font-size:16px; padding:6px; width:60%; }
+  table { border-collapse:collapse; width:100%; margin-top:10px; }
+  th, td { border:1px solid #ccc; padding:6px; text-align:left; }
+  .hidden { display:none; }
+  .small { font-size:13px; color:#555; }
+  .timer { font-weight:700; font-size:16px; margin-left:8px; }
+  .result-correct { color:green; font-weight:700; }
+  .result-wrong { color:red; font-weight:700; }
+  .badge { background:#f0f0f0; padding:2px 6px; border-radius:4px; font-size:12px; margin-left:6px; }
+  .top-row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  @media (max-width:600px){ input[type="text"]{width:100%} }
+</style>
+</head>
+<body>
+
+<h2>英単語学習ツール（完全版・安定）</h2>
+
+<!-- メニュー -->
+<div id="menu">
+  <div class="controls top-row">
+    <div>
+      <strong>出題順：</strong>
+      <button id="orderRandom">ランダム順</button>
+      <button id="orderOrder">順番通り</button>
+      <span id="orderLabel" class="small badge">ランダム</span>
+    </div>
+
+    <div>
+      <strong>出題形式：</strong>
+      <button id="formWordToMean">英単語 → 意味</button>
+      <button id="formMeanToWord">意味 → 英単語</button>
+      <button id="formMixed">ランダム形式</button>
+      <span id="formLabel" class="small badge">ランダム形式</span>
+    </div>
+
+    <div>
+      <strong>制限時間：</strong>
+      <button id="time1">1分</button>
+      <button id="time3">3分</button>
+      <button id="time5">5分</button>
+      <button id="timeNone">制限なし</button>
+      <span id="timeLabel" class="small badge">制限なし</span>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="btnEditor">編集モード</button>
+    <button id="btnStartAll">全問で学習開始</button>
+    <button id="btnStartWeak">苦手問題モード（間違えあり）</button>
+  </div>
+
+  <p class="small">※ 問題はブラウザに保存されます（localStorage）。発音はブラウザの音声合成を使用します。</p>
+</div>
+
+<!-- 学習画面 -->
+<div id="study" class="hidden">
+  <div class="controls top-row" style="justify-content:space-between;">
+    <div><span id="progress" class="small"></span></div>
+    <div>
+      <span id="timerDisplay" class="timer"></span>
+      <button id="btnPronounce" class="small">🔊 発音</button>
+    </div>
+  </div>
+
+  <h3 id="question"></h3>
+  <input id="answer" type="text" autocomplete="off" placeholder="ここに入力して Enter または「回答」">
+  <button id="btnCheck">回答</button>
+  <p id="feedback" class="small"></p>
+
+  <div style="margin-top:10px;">
+    <button id="btnEndEarly">終了して結果を見る</button>
+    <button id="btnBackMenuFromStudy">メニューに戻る</button>
+  </div>
+</div>
+
+<!-- 結果画面 -->
+<div id="resultBox" class="hidden">
+  <h3>結果</h3>
+  <p id="score"></p>
+  <p id="wrongList"></p>
+  <div style="margin-top:10px;">
+    <button id="btnRetry">もう一度（同条件）</button>
+    <button id="btnRepeatWrong">間違えた問題だけ繰り返す</button>
+    <button id="btnBackMenu">メニューに戻る</button>
+  </div>
+</div>
+
+<!-- 編集画面 -->
+<div id="editor" class="hidden">
+  <h3>問題編集（自動保存）</h3>
+  <table id="problemTable" aria-live="polite"></table>
+
+  <div style="margin-top:10px;">
+    <input id="newWord" placeholder="英単語（例: apple）">
+    <input id="newMeaning" placeholder="意味（例: りんご）">
+    <button id="btnAdd">追加</button>
+  </div>
+
+  <p class="small">※ 各問題に <strong>mistakes</strong>（間違え回数）を記録します。</p>
+  <div style="margin-top:8px;">
+    <button id="btnBackMenuFromEditor">メニューに戻る</button>
+    <button id="btnExport">エクスポート（JSON）</button>
+    <button id="btnImport">インポート（JSON）</button>
+    <input type="file" id="importFile" accept=".json" class="hidden">
+  </div>
+</div>
+
+<script>
+/* ------------------------------
+   安定化ポイント（実装方針）
+   - DOMContentLoaded でイベントを登録
+   - DOM生成は createElement を使用（innerHTML最小化）
+   - localStorage は try/catch で保護
+   - speechSynthesis の有無をチェック
+   - Enter キーで回答
+   ------------------------------ */
+
+(() => {
+  const STORAGE_KEY = "eng_tool_complete_v1";
+  let problems = loadProblems() || [
+    {word:"apple", meaning:"りんご", mistakes:0},
+    {word:"book", meaning:"本", mistakes:0},
+    {word:"happy", meaning:"幸せ", mistakes:0}
+  ];
+
+  // 状態
+  let orderMode = "random";      // 'random' or 'order'
+  let formMode = "mixed";        // 'word_to_mean', 'mean_to_word', 'mixed'
+  let timeLimit = 0;             // 秒。0 = 制限なし
+  let queue = [];
+  let index = 0;
+  let wrong = [];
+  let totalAsked = 0;
+  let timerId = null;
+  let timeLeft = 0;
+  let currentItem = null;
+  let currentDirection = null;
+  let lastStartMode = 'all'; // 'all' or 'weak'
+
+  // DOM refs
+  const el = id => document.getElementById(id);
+  const menu = el("menu"), study = el("study"), editor = el("editor"), resultBox = el("resultBox");
+
+  // 初期表示
+  document.addEventListener("DOMContentLoaded", () => {
+    // ボタンイベント登録（安定のためここで一括）
+    el("orderRandom").addEventListener("click", () => setOrder("random"));
+    el("orderOrder").addEventListener("click", () => setOrder("order"));
+
+    el("formWordToMean").addEventListener("click", () => setForm("word_to_mean"));
+    el("formMeanToWord").addEventListener("click", () => setForm("mean_to_word"));
+    el("formMixed").addEventListener("click", () => setForm("mixed"));
+
+    el("time1").addEventListener("click", () => setTimeLimit(60));
+    el("time3").addEventListener("click", () => setTimeLimit(180));
+    el("time5").addEventListener("click", () => setTimeLimit(300));
+    el("timeNone").addEventListener("click", () => setTimeLimit(0));
+
+    el("btnEditor").addEventListener("click", showEditor);
+    el("btnStartAll").addEventListener("click", () => prepareStart('all'));
+    el("btnStartWeak").addEventListener("click", () => prepareStart('weak'));
+
+    el("btnCheck").addEventListener("click", checkAnswer);
+    el("btnPronounce").addEventListener("click", pronounceCurrent);
+    el("btnEndEarly").addEventListener("click", endStudyEarly);
+    el("btnBackMenuFromStudy").addEventListener("click", backToMenu);
+
+    el("btnRetry").addEventListener("click", retry);
+    el("btnRepeatWrong").addEventListener("click", repeatWrong);
+    el("btnBackMenu").addEventListener("click", backToMenu);
+
+    el("btnAdd").addEventListener("click", addProblem);
+    el("btnBackMenuFromEditor").addEventListener("click", backToMenu);
+    el("btnExport").addEventListener("click", exportJSON);
+    el("btnImport").addEventListener("click", () => el("importFile").click());
+    el("importFile").addEventListener("change", handleImportFile);
+
+    // Enterキーで回答
+    document.addEventListener("keydown", (e) => {
+      if (!study.classList.contains("hidden") && e.key === "Enter") {
+        e.preventDefault();
+        checkAnswer();
+      }
+    });
+
+    // 初期ラベル
+    updateOrderLabel();
+    updateFormLabel();
+    updateTimeLabel();
+    updateTable();
+    show("menu");
+  });
+
+  /* ------------------------------
+     localStorage helpers
+     ------------------------------ */
+  function loadProblems() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return null;
+      // ensure structure
+      return parsed.map(p => ({ word: String(p.word||""), meaning: String(p.meaning||""), mistakes: Number(p.mistakes||0) }));
+    } catch (e) {
+      console.error("localStorage load error:", e);
+      return null;
+    }
+  }
+
+  function saveProblems() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(problems));
+    } catch (e) {
+      console.error("localStorage save error:", e);
+      alert("ブラウザの保存に失敗しました。ストレージが無効化されている可能性があります。");
+    }
+  }
+
+  /* ------------------------------
+     設定更新
+     ------------------------------ */
+  function setOrder(mode) {
+    orderMode = mode === "order" ? "order" : "random";
+    updateOrderLabel();
+  }
+  function updateOrderLabel() {
+    el("orderLabel").textContent = orderMode === "random" ? "ランダム" : "順番";
+  }
+
+  function setForm(mode) {
+    if (["word_to_mean","mean_to_word","mixed"].includes(mode)) formMode = mode;
+    updateFormLabel();
+  }
+  function updateFormLabel() {
+    const label = formMode === "mixed" ? "ランダム形式" : (formMode === "word_to_mean" ? "英単語→意味" : "意味→英単語");
+    el("formLabel").textContent = label;
+  }
+
+  function setTimeLimit(sec) {
+    timeLimit = Number(sec) || 0;
+    updateTimeLabel();
+  }
+  function updateTimeLabel() {
+    el("timeLabel").textContent = timeLimit > 0 ? `${timeLimit/60}分` : "制限なし";
+  }
+
+  /* ------------------------------
+     学習準備と開始
+     ------------------------------ */
+  function prepareStart(mode) {
+    lastStartMode = mode === 'weak' ? 'weak' : 'all';
+    if (!problems || problems.length === 0) {
+      alert("問題が登録されていません。編集モードで追加してください。");
+      return;
+    }
+    if (mode === 'weak') {
+      queue = problems.filter(p => (p.mistakes||0) > 0).map(p => ({...p}));
+      if (queue.length === 0) {
+        alert("現在、間違えのある問題はありません。まずは通常モードで学習してください。");
+        return;
+      }
+    } else {
+      queue = problems.map(p => ({...p}));
+    }
+
+    if (orderMode === "random") queue.sort(() => Math.random() - 0.5);
+    index = 0;
+    wrong = [];
+    totalAsked = queue.length;
+    timeLeft = timeLimit > 0 ? timeLimit : 0;
+
+    show("study");
+    updateProgress();
+    nextQuestion();
+    if (timeLeft > 0) startTimer();
+  }
+
+  /* ------------------------------
+     タイマー
+     ------------------------------ */
+  function startTimer() {
+    clearInterval(timerId);
+    updateTimerDisplay();
+    timerId = setInterval(() => {
+      timeLeft--;
+      updateTimerDisplay();
+      if (timeLeft <= 0) {
+        clearInterval(timerId);
+        endStudyEarly();
+      }
+    }, 1000);
+  }
+  function updateTimerDisplay() {
+    const elTimer = el("timerDisplay");
+    if (timeLeft > 0) {
+      const m = Math.floor(timeLeft/60);
+      const s = timeLeft % 60;
+      elTimer.textContent = `残り ${m}:${String(s).padStart(2,"0")}`;
+    } else {
+      elTimer.textContent = "";
+    }
+  }
+
+  /* ------------------------------
+     出題・発音
+     ------------------------------ */
+  function nextQuestion() {
+    if (index >= queue.length) {
+      finishStudy();
+      return;
+    }
+    currentItem = queue[index];
+    let dir = formMode;
+    if (formMode === "mixed") dir = Math.random() < 0.5 ? "word_to_mean" : "mean_to_word";
+    currentDirection = dir;
+
+    if (dir === "word_to_mean") {
+      el("question").textContent = `意味を入力： 「${currentItem.word}」`;
+      el("btnPronounce").style.display = "inline-block";
+    } else {
+      el("question").textContent = `英単語を入力： 「${currentItem.meaning}」`;
+      el("btnPronounce").style.display = "none";
+    }
+
+    el("answer").value = "";
+    el("answer").focus();
+    updateProgress();
+  }
+
+  function pronounceCurrent() {
+    if (!currentItem) return;
+    if (!("speechSynthesis" in window)) {
+      alert("このブラウザは音声合成に対応していません。");
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(currentItem.word);
+      u.lang = "en-US";
+      u.rate = 0.95;
+      window.speechSynthesis.speak(u);
+    } catch (e) {
+      console.error("speech error", e);
+      alert("発音に失敗しました。");
+    }
+  }
+
+  /* ------------------------------
+     回答チェック（mistakes 更新）
+     ------------------------------ */
+  function normalizeAnswer(s) { return String(s||"").trim().toLowerCase(); }
+
+  function checkAnswer() {
+    if (!currentItem) return;
+    const raw = el("answer").value;
+    const ans = normalizeAnswer(raw);
+    let correct = false;
+    if (currentDirection === "word_to_mean") {
+      correct = ans === normalizeAnswer(currentItem.meaning);
+    } else {
+      correct = ans === normalizeAnswer(currentItem.word);
+    }
+
+    const fb = el("feedback");
+    if (correct) {
+      fb.innerHTML = '<span class="result-correct">○ 正解</span>';
+      const orig = findOriginal(currentItem);
+      if (orig) { orig.mistakes = Math.max(0, (orig.mistakes||0) - 1); saveProblems(); updateTable(); }
+    } else {
+      fb.innerHTML = '<span class="result-wrong">× 不正解</span> 正解： ' + (currentDirection === "word_to_mean" ? currentItem.meaning : currentItem.word);
+      wrong.push({...currentItem, direction: currentDirection});
+      const orig = findOriginal(currentItem);
+      if (orig) { orig.mistakes = (orig.mistakes||0) + 1; saveProblems(); updateTable(); }
+    }
+
+    el("answer").value = "";
+    setTimeout(() => { fb.textContent = ""; index++; nextQuestion(); }, 900);
+  }
+
+  function findOriginal(item) {
+    return problems.find(p => p.word === item.word && p.meaning === item.meaning);
+  }
+
+  /* ------------------------------
+     終了・結果
+     ------------------------------ */
+  function endStudyEarly() { clearInterval(timerId); finishStudy(); }
+
+  function finishStudy() {
+    clearInterval(timerId);
+    show("resultBox");
+    const correctCount = totalAsked - wrong.length;
+    el("score").textContent = `正答数： ${correctCount} / ${totalAsked} （正答率： ${Math.round(correctCount/totalAsked*100)}%）`;
+    if (wrong.length === 0) {
+      el("wrongList").textContent = "全問正解！";
+    } else {
+      const list = wrong.map(w => `${w.word} - ${w.meaning} ${w.direction === "mean_to_word" ? "(意味→英単語)" : "(英単語→意味)"}`).join(", ");
+      el("wrongList").textContent = "間違えた問題： " + list;
+    }
+  }
+
+  function retry() {
+    // 再作成
+    if (lastStartMode === 'weak') prepareStart('weak'); else prepareStart('all');
+  }
+
+  function repeatWrong() {
+    if (wrong.length === 0) { alert("間違えた問題がありません。"); return; }
+    queue = wrong.map(w => ({word:w.word, meaning:w.meaning}));
+    index = 0;
+    totalAsked = queue.length;
+    wrong = [];
+    if (orderMode === "random") queue.sort(() => Math.random() - 0.5);
+    show("study");
+    updateProgress();
+    nextQuestion();
+    if (timeLimit > 0) { timeLeft = timeLimit; startTimer(); }
+  }
+
+  /* ------------------------------
+     編集モード（DOM生成で安全）
+     ------------------------------ */
+  function showEditor() { show("editor"); updateTable(); }
+
+  function updateTable() {
+    const table = el("problemTable");
+    while (table.firstChild) table.removeChild(table.firstChild);
+    const header = document.createElement("tr");
+    header.innerHTML = "<th>英単語</th><th>意味</th><th>mistakes</th><th>操作</th>";
+    table.appendChild(header);
+
+    problems.forEach((p, i) => {
+      const row = document.createElement("tr");
+      const tdW = document.createElement("td"); tdW.textContent = p.word; row.appendChild(tdW);
+      const tdM = document.createElement("td"); tdM.textContent = p.meaning; row.appendChild(tdM);
+      const tdMist = document.createElement("td"); tdMist.textContent = p.mistakes || 0; row.appendChild(tdMist);
+
+      const tdOp = document.createElement("td");
+      const del = document.createElement("button"); del.textContent = "削除";
+      del.addEventListener("click", () => {
+        if (confirm(`「${p.word} - ${p.meaning}」を削除しますか？`)) {
+          problems.splice(i,1); saveProblems(); updateTable();
+        }
+      });
+      tdOp.appendChild(del);
+
+      const reset = document.createElement("button"); reset.textContent = "mistakesリセット";
+      reset.style.marginLeft = "6px";
+      reset.addEventListener("click", () => { p.mistakes = 0; saveProblems(); updateTable(); });
+      tdOp.appendChild(reset);
+
+      row.appendChild(tdOp);
+      table.appendChild(row);
+    });
+  }
+
+  function addProblem() {
+    const w = el("newWord").value.trim();
+    const m = el("newMeaning").value.trim();
+    if (!w || !m) { alert("英単語と意味の両方を入力してください。"); return; }
+    problems.push({word:w, meaning:m, mistakes:0});
+    saveProblems();
+    updateTable();
+    el("newWord").value = ""; el("newMeaning").value = "";
+  }
+
+  /* ------------------------------
+     エクスポート / インポート（JSON）
+     ------------------------------ */
+  function exportJSON() {
+    try {
+      const data = JSON.stringify(problems, null, 2);
+      const blob = new Blob([data], {type:"application/json"});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "eng_problems.json";
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      alert("エクスポートに失敗しました。");
+    }
+  }
+
+  function handleImportFile(e) {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (!Array.isArray(parsed)) throw new Error("配列ではありません");
+        // validate and normalize
+        const normalized = parsed.map(p => ({ word:String(p.word||""), meaning:String(p.meaning||""), mistakes:Number(p.mistakes||0) }));
+        problems = normalized;
+        saveProblems();
+        updateTable();
+        alert("インポート完了しました。");
+      } catch (err) {
+        alert("インポートに失敗しました：ファイル形式が正しくありません。");
+      }
+    };
+    reader.readAsText(f, "utf-8");
+    // reset input
+    e.target.value = "";
+  }
+
+  /* ------------------------------
+     ユーティリティ：画面切替・進捗
+     ------------------------------ */
+  function show(id) {
+    [menu, study, editor, resultBox].forEach(elm => elm.classList.add("hidden"));
+    if (id === "menu") menu.classList.remove("hidden");
+    if (id === "study") study.classList.remove("hidden");
+    if (id === "editor") editor.classList.remove("hidden");
+    if (id === "resultBox") resultBox.classList.remove("hidden");
+    if (id === "study") el("answer").focus();
+  }
+
+  function backToMenu() {
+    clearInterval(timerId);
+    updateTimerDisplay();
+    show("menu");
+  }
+
+  function updateProgress() {
+    el("progress").textContent = `問題 ${index+1} / ${totalAsked}`;
+  }
+
+  /* ------------------------------
+     初期ラベル更新と初期表示
+     ------------------------------ */
+  function updateOrderLabel() { el("orderLabel").textContent = orderMode === "random" ? "ランダム" : "順番"; }
+  function updateFormLabel() {
+    const label = formMode === "mixed" ? "ランダム形式" : (formMode === "word_to_mean" ? "英単語→意味" : "意味→英単語");
+    el("formLabel").textContent = label;
+  }
+  function updateTimeLabel() { el("timeLabel").textContent = timeLimit > 0 ? `${timeLimit/60}分` : "制限なし"; }
+
+  // 初期表示
+  updateOrderLabel(); updateFormLabel(); updateTimeLabel(); updateTable(); show("menu");
+
+  // Expose some functions for debugging (optional)
+  window._engTool = { problems, saveProblems };
+})();
+</script>
+
+</body>
+</html>

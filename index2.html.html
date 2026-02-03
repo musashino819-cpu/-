@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>漢字⇄かな タイピングツール（安定版）</title>
+<style>
+body { font-family: sans-serif; padding: 20px; }
+input { font-size: 20px; padding: 5px; }
+button { font-size: 18px; padding: 8px; margin: 5px; }
+table { border-collapse: collapse; margin-top: 10px; }
+td, th { border: 1px solid #333; padding: 5px; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<h2>漢字⇄かな タイピングツール（安定版）</h2>
+
+<!-- メニュー -->
+<div id="menu">
+    <h3>出題順を選ぶ</h3>
+    <button onclick="setOrder('random')">ランダム順</button>
+    <button onclick="setOrder('order')">順番通り</button>
+
+    <h3>出題形式を選ぶ</h3>
+    <button onclick="startStudy('kanji_to_kana')">漢字 → 読み</button>
+    <button onclick="startStudy('kana_to_kanji')">読み → 漢字</button>
+    <button onclick="startStudy('mixed')">ランダム形式</button>
+
+    <br><br>
+    <button onclick="showEditor()">編集モード</button>
+</div>
+
+<!-- 学習画面 -->
+<div id="study" class="hidden">
+    <h3 id="question"></h3>
+    <input id="answer" type="text">
+    <button onclick="checkAnswer()">回答</button>
+    <p id="result"></p>
+</div>
+
+<!-- 結果画面 -->
+<div id="resultBox" class="hidden">
+    <h3>結果</h3>
+    <p id="score"></p>
+    <p id="wrongList"></p>
+    <button onclick="backToMenu()">メニューに戻る</button>
+</div>
+
+<!-- 編集画面 -->
+<div id="editor" class="hidden">
+    <h3>問題編集（自動保存）</h3>
+    <table id="problemTable"></table>
+    <br>
+    <input id="newKanji" placeholder="漢字">
+    <input id="newKana" placeholder="かな">
+    <button onclick="addProblem()">追加</button>
+    <br><br>
+    <button onclick="backToMenu()">メニューに戻る</button>
+</div>
+
+<script>
+// ------------------------------
+// 初期データ読み込み
+// ------------------------------
+let problems = JSON.parse(localStorage.getItem("kanjiProblems")) || [
+    {kanji:"漢字", kana:"かんじ"},
+    {kanji:"学校", kana:"がっこう"},
+    {kanji:"大切", kana:"たいせつ"}
+];
+
+let orderMode = "random";
+let formMode = "mixed";
+let queue = [];
+let index = 0;
+let wrong = [];
+
+// ------------------------------
+// 出題順設定
+// ------------------------------
+function setOrder(mode) {
+    orderMode = mode;
+    alert("出題順を「" + (mode === "random" ? "ランダム" : "順番通り") + "」に設定しました");
+}
+
+// ------------------------------
+// 画面切り替え
+// ------------------------------
+function show(id) {
+    ["menu","study","editor","resultBox"].forEach(x=>{
+        document.getElementById(x).classList.add("hidden");
+    });
+    document.getElementById(id).classList.remove("hidden");
+}
+
+// ------------------------------
+// 学習開始
+// ------------------------------
+function startStudy(mode) {
+    formMode = mode;
+    queue = [...problems];
+    index = 0;
+    wrong = [];
+
+    if (orderMode === "random") {
+        queue.sort(() => Math.random() - 0.5);
+    }
+
+    show("study");
+    nextQuestion();
+}
+
+// ------------------------------
+// 次の問題
+// ------------------------------
+function nextQuestion() {
+    if (index >= queue.length) {
+        showResult();
+        return;
+    }
+
+    let q = queue[index];
+    let mode = formMode;
+
+    if (mode === "mixed") {
+        mode = Math.random() < 0.5 ? "kanji_to_kana" : "kana_to_kanji";
+    }
+
+    if (mode === "kanji_to_kana") {
+        document.getElementById("question").textContent =
+            "読みを入力：「" + q.kanji + "」";
+        q.correct = q.kana;
+    } else {
+        document.getElementById("question").textContent =
+            "漢字を入力：「" + q.kana + "」";
+        q.correct = q.kanji;
+    }
+}
+
+// ------------------------------
+// 回答チェック
+// ------------------------------
+function checkAnswer() {
+    let q = queue[index];
+    let ans = document.getElementById("answer").value.trim();
+
+    if (ans === q.correct) {
+        document.getElementById("result").textContent = "○ 正解！";
+    } else {
+        document.getElementById("result").textContent =
+            "× 不正解　正しくは「" + q.correct + "」";
+        wrong.push(q);
+    }
+
+    document.getElementById("answer").value = "";
+
+    setTimeout(() => {
+        document.getElementById("result").textContent = "";
+        index++;
+        nextQuestion();
+    }, 1000);
+}
+
+// ------------------------------
+// 結果表示
+// ------------------------------
+function showResult() {
+    show("resultBox");
+
+    let score = queue.length - wrong.length;
+    document.getElementById("score").textContent =
+        "正答数：" + score + " / " + queue.length;
+
+    if (wrong.length === 0) {
+        document.getElementById("wrongList").textContent = "全問正解！";
+    } else {
+        let list = wrong.map(q => q.kanji + " - " + q.kana).join(", ");
+        document.getElementById("wrongList").textContent =
+            "間違えた問題：" + list;
+    }
+}
+
+// ------------------------------
+// 編集モード
+// ------------------------------
+function showEditor() {
+    show("editor");
+    updateTable();
+}
+
+function updateTable() {
+    let table = document.getElementById("problemTable");
+    table.innerHTML = "";
+
+    let header = document.createElement("tr");
+    header.innerHTML = "<th>漢字</th><th>かな</th><th>削除</th>";
+    table.appendChild(header);
+
+    problems.forEach((p, i) => {
+        let row = document.createElement("tr");
+
+        let td1 = document.createElement("td");
+        td1.textContent = p.kanji;
+
+        let td2 = document.createElement("td");
+        td2.textContent = p.kana;
+
+        let td3 = document.createElement("td");
+        let btn = document.createElement("button");
+        btn.textContent = "削除";
+        btn.onclick = () => deleteProblem(i);
+        td3.appendChild(btn);
+
+        row.appendChild(td1);
+        row.appendChild(td2);
+        row.appendChild(td3);
+
+        table.appendChild(row);
+    });
+}
+
+function addProblem() {
+    let k = document.getElementById("newKanji").value.trim();
+    let a = document.getElementById("newKana").value.trim();
+
+    if (k && a) {
+        problems.push({kanji:k, kana:a});
+        saveProblems();
+        updateTable();
+        document.getElementById("newKanji").value = "";
+        document.getElementById("newKana").value = "";
+    }
+}
+
+function deleteProblem(i) {
+    problems.splice(i, 1);
+    saveProblems();
+    updateTable();
+}
+
+function saveProblems() {
+    localStorage.setItem("kanjiProblems", JSON.stringify(problems));
+}
+
+// ------------------------------
+// メニューに戻る
+// ------------------------------
+function backToMenu() {
+    show("menu");
+}
+</script>
+
+</body>
+</html>
